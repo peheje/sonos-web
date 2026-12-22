@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sonos</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span id="status-dot" class="dot" title="Connected"></span>
+      <h1>Sonos</h1>
+    </div>
+    <div class="topbar-actions">
+      <button id="btn-ungroup-all" class="btn-ghost" title="Ungroup all rooms">Ungroup all</button>
+      <button id="btn-refresh" class="btn-ghost" title="Rediscover speakers">Refresh</button>
+    </div>
+  </header>
+
+  <main id="groups" class="groups">
+    <div class="empty">Discovering Sonos speakers…</div>
+  </main>
+
+  <footer class="shortcuts-hint">
+    <span><kbd>↑</kbd>/<kbd>↓</kbd> or <kbd class="kbd-icon"><svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg></kbd>/<kbd class="kbd-icon"><svg viewBox="0 0 24 24"><path d="M5 11h14v2H5z"/></svg></kbd> vol ±1</span>
+    <span><kbd>Space</kbd> play/pause</span>
+    <span><kbd>M</kbd> mute</span>
+    <span><kbd>[</kbd>/<kbd>]</kbd> prev/next</span>
+  </footer>
+
+  <div id="toast" class="toast" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

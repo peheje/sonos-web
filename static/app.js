@@ -1,0 +1,503 @@
+const groupsEl = document.getElementById("groups");
+const statusDot = document.getElementById("status-dot");
+const toastEl = document.getElementById("toast");
+
+let lastState = null;
+let selectedCoordinator = null;
+let draggingKeys = new Set();
+let volumeTimers = new Map();
+let eqTimers = new Map();
+let openEqUids = new Set();
+let eqCache = new Map();
+let inFlightVolumes = 0;
+let pollInFlight = false;
+let holdRenderUntil = 0;
+let pollTimer = null;
+let toastTimer = null;
+
+const ICONS = {
+  prev: `<svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>`,
+  next: `<svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>`,
+  play: `<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>`,
+  pause: `<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>`,
+  vol: `<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>`,
+  mute: `<svg viewBox="0 0 24 24"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z"/></svg>`,
+  minus: `<svg viewBox="0 0 24 24"><path d="M5 11h14v2H5z"/></svg>`,
+  plus: `<svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>`,
+};
+
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2400);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const err = await res.json();
+      detail = err.detail || detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function scheduleVolume(key, url, value) {
+  const vol = Math.max(0, Math.min(100, Math.round(Number(value))));
+  if (!Number.isFinite(vol)) return;
+
+  holdRenderUntil = Date.now() + 1000;
+  clearTimeout(volumeTimers.get(key));
+  volumeTimers.set(
+    key,
+    setTimeout(async () => {
+      volumeTimers.delete(key);
+      inFlightVolumes++;
+      try {
+        await api(url, { method: "POST", body: JSON.stringify({ volume: vol }) });
+      } catch (e) {
+        showToast(`Volume error: ${e.message}`);
+      } finally {
+        inFlightVolumes--;
+        holdRenderUntil = Date.now() + 450;
+        if (inFlightVolumes === 0 && volumeTimers.size === 0 && draggingKeys.size === 0) {
+          setTimeout(poll, 500);
+        }
+      }
+    }, 120)
+  );
+}
+
+function stepRowVolume(row, delta) {
+  const input = row?.querySelector('input[type="range"]');
+  if (!input) return;
+  const cur = Number(input.value);
+  if (!Number.isFinite(cur)) return;
+  const next = Math.max(0, Math.min(100, cur + delta));
+  if (next === cur) return;
+  input.value = String(next);
+  const pct = row.querySelector(".vol-pct");
+  if (pct) pct.textContent = String(next);
+  scheduleVolume(input.dataset.sliderKey, input.dataset.url, next);
+}
+
+function formatEqVal(v) {
+  const n = Number(v);
+  return n > 0 ? `+${n}` : String(n);
+}
+
+function scheduleEq(uid, patch) {
+  const cur = eqCache.get(uid) || { bass: 0, treble: 0, loudness: false };
+  const next = { ...cur, ...patch };
+  eqCache.set(uid, next);
+
+  holdRenderUntil = Date.now() + 900;
+  clearTimeout(eqTimers.get(uid));
+  eqTimers.set(
+    uid,
+    setTimeout(async () => {
+      eqTimers.delete(uid);
+      try {
+        await api(`/api/speakers/${encodeURIComponent(uid)}/eq`, {
+          method: "POST",
+          body: JSON.stringify(next),
+        });
+      } catch (e) {
+        showToast(`EQ error: ${e.message}`);
+      }
+    }, 120)
+  );
+}
+
+function renderEqDrawer(uid) {
+  const eq = eqCache.get(uid);
+  if (!eq) {
+    return `<div class="eq-drawer" data-eq-uid="${escapeHtml(uid)}"><div class="eq-row"><span>Loading…</span></div></div>`;
+  }
+  return `<div class="eq-drawer" data-eq-uid="${escapeHtml(uid)}">
+    <div class="eq-row">
+      <span>Bass</span>
+      <input type="range" min="-10" max="10" step="1" value="${eq.bass}"
+        data-eq-uid="${escapeHtml(uid)}" data-eq-field="bass" />
+      <span class="eq-val">${formatEqVal(eq.bass)}</span>
+    </div>
+    <div class="eq-row">
+      <span>Treble</span>
+      <input type="range" min="-10" max="10" step="1" value="${eq.treble}"
+        data-eq-uid="${escapeHtml(uid)}" data-eq-field="treble" />
+      <span class="eq-val">${formatEqVal(eq.treble)}</span>
+    </div>
+    <div class="eq-footer">
+      <button class="eq-toggle ${eq.loudness ? "active" : ""}"
+        data-action="eq-loudness" data-uid="${escapeHtml(uid)}">Loudness: ${eq.loudness ? "On" : "Off"}</button>
+      <button class="eq-reset" data-action="eq-reset" data-uid="${escapeHtml(uid)}">Reset 0 / 0</button>
+    </div>
+  </div>`;
+}
+
+function render(state, force = false) {
+  lastState = state;
+  const groups = state.groups || [];
+  const allSpeakers = state.speakers || [];
+
+  if (!groups.length) {
+    groupsEl.innerHTML = `<div class="empty">No Sonos speakers found. Click Refresh to scan again.</div>`;
+    return;
+  }
+
+  // Don't overwrite the DOM while dragging or while a volume/EQ change is pending/settling
+  if (!force && (draggingKeys.size > 0 || volumeTimers.size > 0 || eqTimers.size > 0 || inFlightVolumes > 0 || Date.now() < holdRenderUntil)) {
+    return;
+  }
+
+  groupsEl.innerHTML = groups
+    .map((g) => {
+      const isPlaying = g.state === "PLAYING";
+      const memberUids = new Set(g.members.map((m) => m.uid));
+      const zoneTitle =
+        g.members.length > 1
+          ? `${g.coordinator_name} + ${g.members.length - 1}`
+          : g.coordinator_name;
+      const trackTitle = g.track.title || "Nothing playing";
+      const trackSub = [g.track.artist, g.track.album].filter(Boolean).join(" — ");
+      const artHtml = g.track.album_art
+        ? `<img src="${escapeHtml(g.track.album_art)}" alt="" loading="lazy" onerror="this.remove()" />`
+        : "♪";
+
+      const pillsHtml =
+        allSpeakers.length > 1
+          ? `<div class="room-pills">
+              ${allSpeakers
+                .map((sp) => {
+                  const inGroup = memberUids.has(sp.uid);
+                  const isSole = inGroup && g.members.length === 1;
+                  return `<button class="pill ${inGroup ? "active" : ""}"
+                    data-action="toggle-member"
+                    data-coord="${escapeHtml(g.coordinator_uid)}"
+                    data-uid="${escapeHtml(sp.uid)}"
+                    data-join="${inGroup ? "0" : "1"}"
+                    ${isSole ? "disabled" : ""}
+                    title="${inGroup ? "Remove from group" : "Add to group"}">${escapeHtml(sp.name)}</button>`;
+                })
+                .join("")}
+              ${
+                g.members.length < allSpeakers.length
+                  ? `<button class="pill party" data-action="party" data-coord="${escapeHtml(g.coordinator_uid)}" title="Group all speakers here">Everywhere</button>`
+                  : ""
+              }
+            </div>`
+          : "";
+
+      const groupSliderHtml =
+        g.members.length > 1
+          ? `<div class="vol-row group-row">
+              <button class="mute-btn ${g.group_mute ? "muted" : ""}"
+                data-action="group-mute"
+                data-coord="${escapeHtml(g.coordinator_uid)}"
+                data-mute="${g.group_mute ? "0" : "1"}"
+                title="Mute group">${g.group_mute ? ICONS.mute : ICONS.vol}</button>
+              <span class="room-name group-label">
+                <span>All (${g.members.length})</span>
+                <button class="sync-btn"
+                  data-action="sync-volume"
+                  data-coord="${escapeHtml(g.coordinator_uid)}"
+                  title="Set all rooms in this group to their average volume">Sync</button>
+              </span>
+              <button class="step-btn" data-action="vol-step" data-delta="-1" aria-label="Decrease group volume">${ICONS.minus}</button>
+              <input type="range" min="0" max="100" value="${g.group_volume}"
+                data-slider-key="group:${escapeHtml(g.coordinator_uid)}"
+                data-url="/api/groups/${encodeURIComponent(g.coordinator_uid)}/volume" />
+              <button class="step-btn" data-action="vol-step" data-delta="1" aria-label="Increase group volume">${ICONS.plus}</button>
+              <span class="vol-pct">${g.group_volume}</span>
+            </div>`
+          : "";
+
+      const memberSlidersHtml = g.members
+        .map((m) => {
+          const eqOpen = openEqUids.has(m.uid);
+          return `<div class="vol-row">
+            <button class="mute-btn ${m.mute ? "muted" : ""}"
+              data-action="speaker-mute"
+              data-uid="${escapeHtml(m.uid)}"
+              data-mute="${m.mute ? "0" : "1"}"
+              title="Mute ${escapeHtml(m.name)}">${m.mute ? ICONS.mute : ICONS.vol}</button>
+            <span class="room-name" title="${escapeHtml(m.model)}">${escapeHtml(m.name)}</span>
+            <button class="step-btn" data-action="vol-step" data-delta="-1" aria-label="Decrease ${escapeHtml(m.name)} volume">${ICONS.minus}</button>
+            <input type="range" min="0" max="100" value="${m.volume}"
+              data-slider-key="sp:${escapeHtml(m.uid)}"
+              data-url="/api/speakers/${encodeURIComponent(m.uid)}/volume" />
+            <button class="step-btn" data-action="vol-step" data-delta="1" aria-label="Increase ${escapeHtml(m.name)} volume">${ICONS.plus}</button>
+            <span class="vol-pct">${m.volume}</span>
+            <button class="eq-btn ${eqOpen ? "active" : ""}"
+              data-action="toggle-eq"
+              data-uid="${escapeHtml(m.uid)}"
+              title="Bass / Treble for ${escapeHtml(m.name)}">EQ</button>
+          </div>${eqOpen ? renderEqDrawer(m.uid) : ""}`;
+        })
+        .join("");
+
+      return `<section class="card ${isPlaying ? "playing" : ""}" data-coord="${escapeHtml(g.coordinator_uid)}">
+        <div class="now-playing">
+          <div class="art">${artHtml}</div>
+          <div class="track-meta">
+            <div class="zone-label">
+              <span>${escapeHtml(zoneTitle)}</span>
+              ${isPlaying ? `<span class="state-badge">● Playing</span>` : ""}
+            </div>
+            <div class="track-title" title="${escapeHtml(trackTitle)}">${escapeHtml(trackTitle)}</div>
+            ${trackSub ? `<div class="track-sub" title="${escapeHtml(trackSub)}">${escapeHtml(trackSub)}</div>` : ""}
+          </div>
+          <div class="controls">
+            <button class="icon-btn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="previous" title="Previous">${ICONS.prev}</button>
+            <button class="icon-btn play-btn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="toggle" title="${isPlaying ? "Pause" : "Play"}">${isPlaying ? ICONS.pause : ICONS.play}</button>
+            <button class="icon-btn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="next" title="Next">${ICONS.next}</button>
+          </div>
+        </div>
+        ${pillsHtml}
+        <div class="sliders">
+          ${groupSliderHtml}
+          ${memberSlidersHtml}
+        </div>
+      </section>`;
+    })
+    .join("");
+}
+
+async function poll() {
+  if (pollInFlight) return;
+  pollInFlight = true;
+  try {
+    const state = await api("/api/state");
+    statusDot.classList.remove("err");
+    statusDot.classList.add("ok");
+    render(state);
+  } catch (e) {
+    statusDot.classList.remove("ok");
+    statusDot.classList.add("err");
+  } finally {
+    pollInFlight = false;
+  }
+}
+
+function startPolling() {
+  clearInterval(pollTimer);
+  pollTimer = setInterval(poll, 2500);
+}
+
+// Event delegation for clicks
+groupsEl.addEventListener("click", async (ev) => {
+  const card = ev.target.closest(".card[data-coord]");
+  if (card) selectedCoordinator = card.dataset.coord;
+
+  const btn = ev.target.closest("button[data-action]");
+  if (!btn || btn.disabled) return;
+  const action = btn.dataset.action;
+
+  try {
+    if (action === "vol-step") {
+      stepRowVolume(btn.closest(".vol-row"), Number(btn.dataset.delta));
+      return;
+    } else if (action === "playback") {
+      await api(`/api/groups/${encodeURIComponent(btn.dataset.coord)}/playback`, {
+        method: "POST",
+        body: JSON.stringify({ action: btn.dataset.cmd }),
+      });
+      setTimeout(poll, 250);
+    } else if (action === "toggle-member") {
+      const join = btn.dataset.join === "1";
+      await api(`/api/groups/${encodeURIComponent(btn.dataset.coord)}/members`, {
+        method: "POST",
+        body: JSON.stringify({ uid: btn.dataset.uid, join }),
+      });
+      setTimeout(poll, 350);
+    } else if (action === "party") {
+      await api(`/api/groups/${encodeURIComponent(btn.dataset.coord)}/party`, { method: "POST" });
+      showToast("Grouped all speakers");
+      setTimeout(poll, 450);
+    } else if (action === "speaker-mute") {
+      await api(`/api/speakers/${encodeURIComponent(btn.dataset.uid)}/mute`, {
+        method: "POST",
+        body: JSON.stringify({ mute: btn.dataset.mute === "1" }),
+      });
+      setTimeout(poll, 150);
+    } else if (action === "group-mute") {
+      await api(`/api/groups/${encodeURIComponent(btn.dataset.coord)}/mute`, {
+        method: "POST",
+        body: JSON.stringify({ mute: btn.dataset.mute === "1" }),
+      });
+      setTimeout(poll, 150);
+    } else if (action === "sync-volume") {
+      const res = await api(`/api/groups/${encodeURIComponent(btn.dataset.coord)}/sync-volume`, {
+        method: "POST",
+      });
+      showToast(`Synced volume to ${res.volume}%`);
+      setTimeout(poll, 200);
+    } else if (action === "toggle-eq") {
+      const uid = btn.dataset.uid;
+      if (openEqUids.has(uid)) {
+        openEqUids.delete(uid);
+        if (lastState) render(lastState, true);
+      } else {
+        openEqUids.add(uid);
+        if (lastState) render(lastState, true);
+        const eq = await api(`/api/speakers/${encodeURIComponent(uid)}/eq`);
+        eqCache.set(uid, eq);
+        if (lastState) render(lastState, true);
+      }
+    } else if (action === "eq-loudness") {
+      const uid = btn.dataset.uid;
+      const cur = eqCache.get(uid) || { bass: 0, treble: 0, loudness: false };
+      scheduleEq(uid, { loudness: !cur.loudness });
+      if (lastState) render(lastState, true);
+    } else if (action === "eq-reset") {
+      const uid = btn.dataset.uid;
+      scheduleEq(uid, { bass: 0, treble: 0 });
+      if (lastState) render(lastState, true);
+      showToast("Reset Bass & Treble to 0");
+    }
+  } catch (e) {
+    showToast(e.message);
+  }
+});
+
+// Volume sliders (optimistic + debounced)
+groupsEl.addEventListener("pointerdown", (ev) => {
+  const input = ev.target.closest('input[type="range"]');
+  if (input) draggingKeys.add(input.dataset.sliderKey || `${input.dataset.eqUid}:${input.dataset.eqField}`);
+});
+
+window.addEventListener("pointerup", () => {
+  if (draggingKeys.size > 0) {
+    draggingKeys.clear();
+    setTimeout(poll, 350);
+  }
+});
+
+groupsEl.addEventListener("input", (ev) => {
+  const input = ev.target.closest('input[type="range"]');
+  if (!input) return;
+  if (input.dataset.eqField) {
+    const val = Math.max(-10, Math.min(10, Math.round(Number(input.value))));
+    const out = input.parentElement.querySelector(".eq-val");
+    if (out) out.textContent = formatEqVal(val);
+    scheduleEq(input.dataset.eqUid, { [input.dataset.eqField]: val });
+    return;
+  }
+  const pct = input.parentElement.querySelector(".vol-pct");
+  if (pct) pct.textContent = input.value;
+  scheduleVolume(input.dataset.sliderKey, input.dataset.url, input.value);
+});
+
+document.getElementById("btn-ungroup-all").addEventListener("click", async () => {
+  try {
+    await api("/api/ungroup-all", { method: "POST" });
+    showToast("Ungrouped all speakers");
+    setTimeout(poll, 450);
+  } catch (e) {
+    showToast(e.message);
+  }
+});
+
+document.getElementById("btn-refresh").addEventListener("click", async () => {
+  showToast("Scanning network…");
+  try {
+    const r = await api("/api/discover", { method: "POST" });
+    showToast(`Found ${r.count} speaker(s)`);
+    poll();
+  } catch (e) {
+    showToast(e.message);
+  }
+});
+
+function getActiveGroup() {
+  const groups = lastState?.groups || [];
+  if (!groups.length) return null;
+  if (selectedCoordinator) {
+    const found = groups.find((g) => g.coordinator_uid === selectedCoordinator);
+    if (found) return found;
+  }
+  return groups.find((g) => g.state === "PLAYING") || groups[0];
+}
+
+function stepActiveGroupVolume(delta) {
+  const g = getActiveGroup();
+  if (!g) return;
+  const card = groupsEl.querySelector(`.card[data-coord="${CSS.escape(g.coordinator_uid)}"]`);
+  const row = card?.querySelector(".vol-row.group-row") || card?.querySelector(".vol-row");
+  stepRowVolume(row, delta);
+}
+
+window.addEventListener("keydown", async (ev) => {
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" && document.activeElement.type !== "range") return;
+  if (tag === "TEXTAREA" || tag === "SELECT") return;
+
+  const key = ev.key;
+  if (key === "+" || key === "=" || key === "ArrowUp") {
+    ev.preventDefault();
+    stepActiveGroupVolume(1);
+  } else if (key === "-" || key === "_" || key === "ArrowDown") {
+    ev.preventDefault();
+    stepActiveGroupVolume(-1);
+  } else if (key === " ") {
+    ev.preventDefault();
+    const g = getActiveGroup();
+    if (!g) return;
+    try {
+      await api(`/api/groups/${encodeURIComponent(g.coordinator_uid)}/playback`, {
+        method: "POST",
+        body: JSON.stringify({ action: "toggle" }),
+      });
+      setTimeout(poll, 250);
+    } catch (e) {
+      showToast(e.message);
+    }
+  } else if (key === "m" || key === "M") {
+    ev.preventDefault();
+    const g = getActiveGroup();
+    if (!g) return;
+    try {
+      const nextMute = !g.group_mute;
+      await api(`/api/groups/${encodeURIComponent(g.coordinator_uid)}/mute`, {
+        method: "POST",
+        body: JSON.stringify({ mute: nextMute }),
+      });
+      showToast(nextMute ? "Muted" : "Unmuted");
+      setTimeout(poll, 150);
+    } catch (e) {
+      showToast(e.message);
+    }
+  } else if (key === "[" || key === "]") {
+    ev.preventDefault();
+    const g = getActiveGroup();
+    if (!g) return;
+    try {
+      await api(`/api/groups/${encodeURIComponent(g.coordinator_uid)}/playback`, {
+        method: "POST",
+        body: JSON.stringify({ action: key === "]" ? "next" : "previous" }),
+      });
+      setTimeout(poll, 250);
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+});
+
+poll();
+startPolling();
