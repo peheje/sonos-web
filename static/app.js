@@ -8,7 +8,9 @@ let draggingKeys = new Set();
 let volumeTimers = new Map();
 let eqTimers = new Map();
 let openEqUids = new Set();
+let animatingEqUids = new Set();
 let eqCache = new Map();
+let eqPrefetched = new Set();
 let inFlightVolumes = 0;
 let pollInFlight = false;
 let holdRenderUntil = 0;
@@ -124,12 +126,28 @@ function scheduleEq(uid, patch) {
   );
 }
 
+function prefetchEq(speakers) {
+  for (const sp of speakers || []) {
+    if (eqPrefetched.has(sp.uid)) continue;
+    eqPrefetched.add(sp.uid);
+    api(`/api/speakers/${encodeURIComponent(sp.uid)}/eq`)
+      .then((eq) => {
+        eqCache.set(sp.uid, eq);
+        if (openEqUids.has(sp.uid) && lastState) render(lastState, true);
+      })
+      .catch(() => {
+        eqPrefetched.delete(sp.uid);
+      });
+  }
+}
+
 function renderEqDrawer(uid) {
   const eq = eqCache.get(uid);
+  const animClass = animatingEqUids.has(uid) ? " eq-anim" : "";
   if (!eq) {
-    return `<div class="eq-drawer" data-eq-uid="${escapeHtml(uid)}"><div class="eq-row"><span>Loading…</span></div></div>`;
+    return `<div class="eq-drawer eq-loading${animClass}" data-eq-uid="${escapeHtml(uid)}"><div class="eq-row"><span>Loading…</span></div></div>`;
   }
-  return `<div class="eq-drawer" data-eq-uid="${escapeHtml(uid)}">
+  return `<div class="eq-drawer${animClass}" data-eq-uid="${escapeHtml(uid)}">
     <div class="eq-row">
       <span>Bass</span>
       <input type="range" min="-10" max="10" step="1" value="${eq.bass}"
@@ -286,6 +304,7 @@ async function poll() {
     statusDot.classList.remove("err");
     statusDot.classList.add("ok");
     render(state);
+    prefetchEq(state.speakers);
   } catch (e) {
     statusDot.classList.remove("ok");
     statusDot.classList.add("err");
@@ -351,13 +370,24 @@ groupsEl.addEventListener("click", async (ev) => {
       const uid = btn.dataset.uid;
       if (openEqUids.has(uid)) {
         openEqUids.delete(uid);
+        animatingEqUids.delete(uid);
         if (lastState) render(lastState, true);
       } else {
         openEqUids.add(uid);
+        animatingEqUids.add(uid);
         if (lastState) render(lastState, true);
+        setTimeout(() => animatingEqUids.delete(uid), 220);
+        const prev = eqCache.get(uid);
         const eq = await api(`/api/speakers/${encodeURIComponent(uid)}/eq`);
         eqCache.set(uid, eq);
-        if (lastState) render(lastState, true);
+        if (
+          !prev ||
+          prev.bass !== eq.bass ||
+          prev.treble !== eq.treble ||
+          prev.loudness !== eq.loudness
+        ) {
+          if (openEqUids.has(uid) && lastState) render(lastState, true);
+        }
       }
     } else if (action === "eq-loudness") {
       const uid = btn.dataset.uid;

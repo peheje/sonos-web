@@ -327,6 +327,26 @@ button {
   gap: 8px;
 }
 
+.eq-drawer.eq-loading {
+  min-height: 92px;
+  justify-content: center;
+}
+
+.eq-drawer.eq-anim {
+  animation: eqIn 140ms ease-out;
+}
+
+@keyframes eqIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .eq-row {
   display: grid;
   grid-template-columns: 56px 1fr 34px;
