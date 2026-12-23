@@ -1,17 +1,17 @@
 :root {
-  --bg: #0b0b0e;
-  --surface: #131318;
-  --surface-box: #1d1d25;
-  --surface-dock: #181820;
-  --surface-2: #252530;
-  --border: #2c2c38;
-  --border-box: #30303d;
-  --text: #f5f5f8;
-  --text-2: #c8c8d4;
-  --muted: #8e8ea0;
+  --bg: #060608;
+  --surface: #121218;
+  --surface-box: #20202b;
+  --surface-dock: #181822;
+  --surface-2: #2c2c3a;
+  --border: #383848;
+  --border-box: #3e3e50;
+  --text: #ffffff;
+  --text-2: #dcdce8;
+  --muted: #a4a4b8;
   --accent: #22c55e;
   --accent-bright: #4ade80;
-  --accent-dim: rgba(34, 197, 94, 0.16);
+  --accent-dim: rgba(34, 197, 94, 0.2);
   --danger: #ef4444;
   --radius: 16px;
 }
@@ -131,8 +131,8 @@ button {
 }
 
 .card.playing {
-  border-color: rgba(34, 197, 94, 0.5);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  border-color: rgba(74, 222, 128, 0.65);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
 }
 
 .bento-box {
@@ -147,7 +147,7 @@ button {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: #7d7d92;
+  color: #9696ac;
   margin-bottom: 7px;
   display: flex;
   align-items: center;
@@ -283,15 +283,15 @@ button {
   align-items: center;
   justify-content: center;
   color: var(--text-2);
-  background: #23232e;
-  border: 1px solid #343444;
+  background: #252532;
+  border: 1px solid #424256;
   transition: background 0.14s, color 0.14s, border-color 0.14s, transform 0.08s;
 }
 
 .tbtn:hover {
-  background: #2d2d3b;
+  background: #313142;
   color: #fff;
-  border-color: #45455a;
+  border-color: #56566e;
 }
 
 .tbtn:active {
@@ -331,8 +331,8 @@ button {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-2);
-  background: #23232e;
-  border: 1px solid #343444;
+  background: #252532;
+  border: 1px solid #424256;
   transition: background 0.14s, color 0.14s, border-color 0.14s;
 }
 
@@ -656,21 +656,21 @@ button {
   border-radius: 8px;
   font-size: 11.5px;
   font-weight: 550;
-  border: 1px solid #2f2f3d;
-  background: #121218;
-  color: #9e9eb2;
+  border: 1px solid #3c3c4e;
+  background: #101016;
+  color: #b4b4c8;
   transition: all 0.14s ease;
 }
 
 .pill:hover {
-  border-color: #49495e;
+  border-color: #585870;
   color: #fff;
 }
 
 .pill.active {
-  background: rgba(34, 197, 94, 0.2);
-  border-color: rgba(34, 197, 94, 0.65);
-  color: #dcfce7;
+  background: rgba(34, 197, 94, 0.24);
+  border-color: rgba(74, 222, 128, 0.78);
+  color: #ecfdf5;
 }
 
 .pill.party {
@@ -905,7 +905,7 @@ input[type="range"] {
   width: 100%;
   height: 6px;
   border-radius: 999px;
-  background: var(--surface-2);
+  background: #363648;
   outline: none;
   cursor: pointer;
 }
