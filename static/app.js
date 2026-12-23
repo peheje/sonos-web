@@ -201,18 +201,17 @@ function renderMediaDrawer(coord) {
           const thumb = item.art
             ? `<img src="${escapeHtml(item.art)}" alt="" onerror="this.remove()" />`
             : "♪";
-          const sub = [item.artist, item.album].filter(Boolean).join(" — ");
+          const fullTitle = item.artist ? `${item.title} — ${item.artist}` : item.title;
           return `<div class="media-item queue-item ${isCur ? "current" : ""}"
             role="button" tabindex="0" draggable="true"
             data-action="queue-play"
             data-coord="${escapeHtml(coord)}"
             data-index="${item.index}"
-            title="Click to play · Drag to reorder">
+            title="${escapeHtml(fullTitle)} (Click to play · Drag to reorder)">
             <span class="drag-handle" aria-hidden="true">${ICONS.grip}</span>
             <div class="media-thumb">${thumb}</div>
             <div class="media-info">
-              <div class="media-title">${isCur ? "● " : ""}${escapeHtml(item.title)}</div>
-              ${sub ? `<div class="media-sub">${escapeHtml(sub)}</div>` : ""}
+              <div class="media-line"><span class="media-title">${isCur ? "● " : ""}${escapeHtml(item.title)}</span>${item.artist ? `<span class="media-sub"> — ${escapeHtml(item.artist)}</span>` : ""}</div>
             </div>
             <button class="queue-remove"
               data-action="queue-remove"
@@ -242,8 +241,7 @@ function renderMediaDrawer(coord) {
             title="Play ${escapeHtml(fav.title)}">
             <div class="media-thumb">${thumb}</div>
             <div class="media-info">
-              <div class="media-title">${escapeHtml(fav.title)}</div>
-              ${fav.description ? `<div class="media-sub">${escapeHtml(fav.description)}</div>` : ""}
+              <div class="media-line"><span class="media-title">${escapeHtml(fav.title)}</span>${fav.description ? `<span class="media-sub"> — ${escapeHtml(fav.description)}</span>` : ""}</div>
             </div>
             <button class="media-item-action"
               data-action="fav-queue"
