@@ -10,6 +10,14 @@ let eqTimers = new Map();
 let openEqUids = new Set();
 let animatingEqUids = new Set();
 let eqCache = new Map();
+let openMediaCoords = new Set();
+let animatingMediaCoords = new Set();
+let mediaDrawerDirty = new Set();
+let mediaTabByCoord = new Map(); // coord -> "queue" | "favorites"
+let queueCache = new Map(); // coord -> { items, total, current_index }
+let favoritesCache = null; // null | Array
+let linkDrafts = new Map(); // coord -> string
+let lastRenderedHtml = "";
 let inFlightVolumes = 0;
 let pollInFlight = false;
 let holdRenderUntil = 0;
@@ -25,6 +33,7 @@ const ICONS = {
   mute: `<svg viewBox="0 0 24 24"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z"/></svg>`,
   minus: `<svg viewBox="0 0 24 24"><path d="M5 11h14v2H5z"/></svg>`,
   plus: `<svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>`,
+  queue: `<svg viewBox="0 0 24 24"><path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/></svg>`,
 };
 
 function showToast(msg) {
@@ -152,22 +161,161 @@ function renderEqDrawer(uid) {
   </div>`;
 }
 
+function renderMediaDrawer(coord) {
+  const tab = mediaTabByCoord.get(coord) || "queue";
+  const draft = linkDrafts.get(coord) || "";
+  const qData = queueCache.get(coord);
+  const qCount = qData ? qData.total : null;
+  const favCount = Array.isArray(favoritesCache) ? favoritesCache.length : null;
+
+  let listHtml = "";
+  if (tab === "queue") {
+    if (!qData) {
+      listHtml = `<div class="media-empty">Loading queue…</div>`;
+    } else if (!qData.items.length) {
+      listHtml = `<div class="media-empty">Queue is empty. Paste or drag a Spotify link above.</div>`;
+    } else {
+      listHtml = qData.items
+        .map((item) => {
+          const isCur = item.index === qData.current_index;
+          const thumb = item.art
+            ? `<img src="${escapeHtml(item.art)}" alt="" onerror="this.remove()" />`
+            : "♪";
+          const sub = [item.artist, item.album].filter(Boolean).join(" — ");
+          return `<button class="media-item ${isCur ? "current" : ""}"
+            data-action="queue-play"
+            data-coord="${escapeHtml(coord)}"
+            data-index="${item.index}"
+            title="Play track ${item.index + 1}">
+            <div class="media-thumb">${thumb}</div>
+            <div class="media-info">
+              <div class="media-title">${isCur ? "● " : ""}${escapeHtml(item.title)}</div>
+              ${sub ? `<div class="media-sub">${escapeHtml(sub)}</div>` : ""}
+            </div>
+          </button>`;
+        })
+        .join("");
+    }
+  } else {
+    if (favoritesCache === null) {
+      listHtml = `<div class="media-empty">Loading favorites…</div>`;
+    } else if (!favoritesCache.length) {
+      listHtml = `<div class="media-empty">No Sonos Favorites found.</div>`;
+    } else {
+      listHtml = favoritesCache
+        .map((fav) => {
+          const thumb = fav.art
+            ? `<img src="${escapeHtml(fav.art)}" alt="" onerror="this.remove()" />`
+            : "★";
+          return `<div class="media-item" role="button" tabindex="0"
+            data-action="fav-play"
+            data-coord="${escapeHtml(coord)}"
+            data-uri="${escapeHtml(fav.uri)}"
+            title="Play ${escapeHtml(fav.title)}">
+            <div class="media-thumb">${thumb}</div>
+            <div class="media-info">
+              <div class="media-title">${escapeHtml(fav.title)}</div>
+              ${fav.description ? `<div class="media-sub">${escapeHtml(fav.description)}</div>` : ""}
+            </div>
+            <button class="media-item-action"
+              data-action="fav-queue"
+              data-coord="${escapeHtml(coord)}"
+              data-uri="${escapeHtml(fav.uri)}"
+              title="Add to queue">+Q</button>
+          </div>`;
+        })
+        .join("");
+    }
+  }
+
+  const animClass = animatingMediaCoords.has(coord) ? " media-anim" : "";
+  return `<div class="media-drawer${animClass}" data-media-coord="${escapeHtml(coord)}">
+    <div class="link-bar">
+      <input type="url" class="link-input"
+        data-coord="${escapeHtml(coord)}"
+        value="${escapeHtml(draft)}"
+        placeholder="Paste Spotify link (or drag onto card)…"
+        autocomplete="off" spellcheck="false" />
+      <button class="link-btn primary" data-action="link-play" data-coord="${escapeHtml(coord)}" title="Clear queue & play now">Play</button>
+      <button class="link-btn" data-action="link-queue" data-coord="${escapeHtml(coord)}" title="Add to end of queue">+Q</button>
+    </div>
+    <div class="media-tabs">
+      <button class="media-tab ${tab === "queue" ? "active" : ""}" data-action="media-tab" data-coord="${escapeHtml(coord)}" data-tab="queue">Queue${qCount !== null ? ` (${qCount})` : ""}</button>
+      <button class="media-tab ${tab === "favorites" ? "active" : ""}" data-action="media-tab" data-coord="${escapeHtml(coord)}" data-tab="favorites">Favorites${favCount !== null ? ` (${favCount})` : ""}</button>
+      <span class="media-tab-spacer"></span>
+      ${tab === "queue" && qData && qData.items.length ? `<button class="media-mini-btn" data-action="queue-clear" data-coord="${escapeHtml(coord)}" title="Clear queue">Clear</button>` : ""}
+      <button class="media-mini-btn" data-action="media-refresh" data-coord="${escapeHtml(coord)}" title="Refresh list">↻</button>
+    </div>
+    <div class="media-list">${listHtml}</div>
+  </div>`;
+}
+
+async function fetchQueue(coord, rerender = true) {
+  try {
+    const data = await api(`/api/groups/${encodeURIComponent(coord)}/queue`);
+    queueCache.set(coord, data);
+    mediaDrawerDirty.add(coord);
+    if (rerender && openMediaCoords.has(coord) && lastState) render(lastState, true);
+  } catch (e) {
+    showToast(`Queue error: ${e.message}`);
+  }
+}
+
+async function fetchFavorites(rerender = true) {
+  try {
+    const data = await api("/api/favorites");
+    favoritesCache = data.favorites || [];
+    openMediaCoords.forEach((c) => mediaDrawerDirty.add(c));
+    if (rerender && openMediaCoords.size > 0 && lastState) render(lastState, true);
+  } catch (e) {
+    showToast(`Favorites error: ${e.message}`);
+  }
+}
+
+async function sendLink(coord, rawUrl, mode = "play") {
+  const url = (rawUrl || "").trim();
+  if (!url) {
+    showToast("Paste a Spotify or stream link first");
+    return;
+  }
+  const zone = lastState?.groups?.find((g) => g.coordinator_uid === coord)?.coordinator_name || "Sonos";
+  showToast(mode === "queue" ? `Adding to ${zone} queue…` : `Playing on ${zone}…`);
+  try {
+    await api(`/api/groups/${encodeURIComponent(coord)}/play-link`, {
+      method: "POST",
+      body: JSON.stringify({ url, mode }),
+    });
+    linkDrafts.delete(coord);
+    const liveInput = groupsEl.querySelector(`.link-input[data-coord="${CSS.escape(coord)}"]`);
+    if (liveInput) liveInput.value = "";
+    showToast(mode === "queue" ? `Added to ${zone} queue` : `Playing on ${zone}`);
+    if (openMediaCoords.has(coord)) {
+      setTimeout(() => fetchQueue(coord, true), 450);
+    }
+    setTimeout(poll, 450);
+  } catch (e) {
+    showToast(`Link error: ${e.message}`);
+  }
+}
+
 function render(state, force = false) {
   lastState = state;
   const groups = state.groups || [];
   const allSpeakers = state.speakers || [];
 
   if (!groups.length) {
+    lastRenderedHtml = "";
     groupsEl.innerHTML = `<div class="empty">No Sonos speakers found. Click Refresh to scan again.</div>`;
     return;
   }
 
-  // Don't overwrite the DOM while dragging or while a volume/EQ change is pending/settling
-  if (!force && (draggingKeys.size > 0 || volumeTimers.size > 0 || eqTimers.size > 0 || inFlightVolumes > 0 || Date.now() < holdRenderUntil)) {
+  // Don't overwrite the DOM while dragging, typing a link, or while a volume/EQ change is pending/settling
+  const typingLink = document.activeElement?.classList?.contains("link-input");
+  if (!force && (typingLink || draggingKeys.size > 0 || volumeTimers.size > 0 || eqTimers.size > 0 || inFlightVolumes > 0 || Date.now() < holdRenderUntil)) {
     return;
   }
 
-  groupsEl.innerHTML = groups
+  const html = groups
     .map((g) => {
       const isPlaying = g.state === "PLAYING";
       const memberUids = new Set(g.members.map((m) => m.uid));
@@ -253,7 +401,8 @@ function render(state, force = false) {
         })
         .join("");
 
-      return `<section class="card ${isPlaying ? "playing" : ""}" data-coord="${escapeHtml(g.coordinator_uid)}">
+      const mediaOpen = openMediaCoords.has(g.coordinator_uid);
+      return `<section class="card ${isPlaying ? "playing" : ""}" data-coord="${escapeHtml(g.coordinator_uid)}" data-zone-name="${escapeHtml(zoneTitle)}">
         <div class="now-playing">
           <div class="art">${artHtml}</div>
           <div class="track-meta">
@@ -268,6 +417,7 @@ function render(state, force = false) {
             <button class="icon-btn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="previous" title="Previous">${ICONS.prev}</button>
             <button class="icon-btn play-btn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="toggle" title="${isPlaying ? "Pause" : "Play"}">${isPlaying ? ICONS.pause : ICONS.play}</button>
             <button class="icon-btn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="next" title="Next">${ICONS.next}</button>
+            <button class="icon-btn media-toggle ${mediaOpen ? "active" : ""}" data-action="toggle-media" data-coord="${escapeHtml(g.coordinator_uid)}" title="Play link, Queue & Favorites">${ICONS.queue}</button>
           </div>
         </div>
         ${pillsHtml}
@@ -275,9 +425,47 @@ function render(state, force = false) {
           ${groupSliderHtml}
           ${memberSlidersHtml}
         </div>
+        ${mediaOpen ? renderMediaDrawer(g.coordinator_uid) : ""}
       </section>`;
     })
     .join("");
+
+  // Skip no-op renders when nothing actually changed
+  if (!force && html === lastRenderedHtml && mediaDrawerDirty.size === 0) {
+    return;
+  }
+
+  // Keep live .media-drawer DOM nodes intact across unrelated card updates (preserves hover, scrollbar, focus)
+  const preservedDrawers = new Map();
+  const savedScrolls = new Map();
+  groupsEl.querySelectorAll(".media-drawer[data-media-coord]").forEach((drawer) => {
+    const coord = drawer.dataset.mediaCoord;
+    if (!coord) return;
+    if (openMediaCoords.has(coord) && !mediaDrawerDirty.has(coord)) {
+      drawer.classList.remove("media-anim");
+      preservedDrawers.set(coord, drawer);
+    } else {
+      const list = drawer.querySelector(".media-list");
+      if (list && list.scrollTop > 0) savedScrolls.set(coord, list.scrollTop);
+    }
+  });
+
+  lastRenderedHtml = html;
+  groupsEl.innerHTML = html;
+  mediaDrawerDirty.clear();
+
+  if (preservedDrawers.size > 0 || savedScrolls.size > 0) {
+    groupsEl.querySelectorAll(".media-drawer[data-media-coord]").forEach((drawer) => {
+      const coord = drawer.dataset.mediaCoord;
+      if (!coord) return;
+      if (preservedDrawers.has(coord)) {
+        drawer.replaceWith(preservedDrawers.get(coord));
+      } else if (savedScrolls.has(coord)) {
+        const list = drawer.querySelector(".media-list");
+        if (list) list.scrollTop = savedScrolls.get(coord);
+      }
+    });
+  }
 }
 
 async function poll() {
@@ -306,7 +494,7 @@ groupsEl.addEventListener("click", async (ev) => {
   const card = ev.target.closest(".card[data-coord]");
   if (card) selectedCoordinator = card.dataset.coord;
 
-  const btn = ev.target.closest("button[data-action]");
+  const btn = ev.target.closest("[data-action]");
   if (!btn || btn.disabled) return;
   const action = btn.dataset.action;
 
@@ -407,10 +595,140 @@ groupsEl.addEventListener("click", async (ev) => {
       scheduleEq(uid, { bass: 0, treble: 0 });
       if (lastState) render(lastState, true);
       showToast("Reset Bass & Treble to 0");
+    } else if (action === "toggle-media") {
+      const coord = btn.dataset.coord;
+      if (openMediaCoords.has(coord)) {
+        openMediaCoords.delete(coord);
+        animatingMediaCoords.delete(coord);
+        mediaDrawerDirty.delete(coord);
+        if (lastState) render(lastState, true);
+      } else {
+        openMediaCoords.add(coord);
+        animatingMediaCoords.add(coord);
+        mediaDrawerDirty.add(coord);
+        if (lastState) render(lastState, true);
+        setTimeout(() => animatingMediaCoords.delete(coord), 220);
+        fetchQueue(coord, true);
+        if (favoritesCache === null) fetchFavorites(true);
+      }
+    } else if (action === "media-tab") {
+      const coord = btn.dataset.coord;
+      const tab = btn.dataset.tab;
+      mediaTabByCoord.set(coord, tab);
+      mediaDrawerDirty.add(coord);
+      if (lastState) render(lastState, true);
+      if (tab === "queue") fetchQueue(coord, true);
+      if (tab === "favorites" && favoritesCache === null) fetchFavorites(true);
+    } else if (action === "media-refresh") {
+      const coord = btn.dataset.coord;
+      const tab = mediaTabByCoord.get(coord) || "queue";
+      if (tab === "queue") await fetchQueue(coord, true);
+      else await fetchFavorites(true);
+    } else if (action === "link-play" || action === "link-queue") {
+      const coord = btn.dataset.coord;
+      const input = groupsEl.querySelector(`.link-input[data-coord="${CSS.escape(coord)}"]`);
+      const url = input ? input.value : linkDrafts.get(coord) || "";
+      await sendLink(coord, url, action === "link-queue" ? "queue" : "play");
+    } else if (action === "queue-play") {
+      const coord = btn.dataset.coord;
+      const index = Number(btn.dataset.index);
+      await api(`/api/groups/${encodeURIComponent(coord)}/queue/play`, {
+        method: "POST",
+        body: JSON.stringify({ index }),
+      });
+      setTimeout(() => {
+        fetchQueue(coord, true);
+        poll();
+      }, 300);
+    } else if (action === "queue-clear") {
+      const coord = btn.dataset.coord;
+      await api(`/api/groups/${encodeURIComponent(coord)}/queue/clear`, { method: "POST" });
+      showToast("Cleared queue");
+      setTimeout(() => {
+        fetchQueue(coord, true);
+        poll();
+      }, 250);
+    } else if (action === "fav-play" || action === "fav-queue") {
+      ev.stopPropagation();
+      const coord = btn.dataset.coord;
+      const uri = btn.dataset.uri;
+      const mode = action === "fav-queue" ? "queue" : "play";
+      const res = await api(`/api/groups/${encodeURIComponent(coord)}/play-favorite`, {
+        method: "POST",
+        body: JSON.stringify({ uri, mode }),
+      });
+      showToast(mode === "queue" ? `Queued ${res.title || "favorite"}` : `Playing ${res.title || "favorite"}`);
+      setTimeout(() => {
+        if (openMediaCoords.has(coord)) fetchQueue(coord, true);
+        poll();
+      }, 350);
     }
   } catch (e) {
     showToast(e.message);
   }
+});
+
+// Link input draft tracking + Enter to play / Shift+Enter to queue
+groupsEl.addEventListener("input", (ev) => {
+  if (ev.target.classList?.contains("link-input")) {
+    linkDrafts.set(ev.target.dataset.coord, ev.target.value);
+  }
+});
+
+groupsEl.addEventListener("keydown", (ev) => {
+  if (!ev.target.classList?.contains("link-input")) return;
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    sendLink(ev.target.dataset.coord, ev.target.value, ev.shiftKey ? "queue" : "play");
+  }
+});
+
+// Drag & drop links from Spotify Split View onto any room card
+groupsEl.addEventListener("dragover", (ev) => {
+  const card = ev.target.closest(".card[data-coord]");
+  if (!card) return;
+  ev.preventDefault();
+  ev.dataTransfer.dropEffect = "copy";
+  card.classList.add("drop-target");
+});
+
+groupsEl.addEventListener("dragleave", (ev) => {
+  const card = ev.target.closest(".card[data-coord]");
+  if (!card) return;
+  if (!card.contains(ev.relatedTarget)) {
+    card.classList.remove("drop-target");
+  }
+});
+
+groupsEl.addEventListener("drop", (ev) => {
+  const card = ev.target.closest(".card[data-coord]");
+  if (!card) return;
+  ev.preventDefault();
+  card.classList.remove("drop-target");
+  const raw =
+    ev.dataTransfer.getData("text/uri-list") ||
+    ev.dataTransfer.getData("text/plain") ||
+    "";
+  const firstLine = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith("#"));
+  if (firstLine) {
+    selectedCoordinator = card.dataset.coord;
+    sendLink(card.dataset.coord, firstLine, ev.shiftKey ? "queue" : "play");
+  }
+});
+
+// Global paste (Ctrl+V) outside inputs: play Spotify/stream links on active group
+window.addEventListener("paste", (ev) => {
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA") return;
+  const text = (ev.clipboardData?.getData("text") || "").trim();
+  if (!/(open\.spotify\.com\/|spotify:|x-rincon-mp3radio:\/\/)/i.test(text)) return;
+  const g = getActiveGroup();
+  if (!g) return;
+  ev.preventDefault();
+  sendLink(g.coordinator_uid, text, "play");
 });
 
 // Volume sliders (optimistic + debounced)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Any
 
 import soco
 import soco.config
+from soco.plugins.sharelink import ShareLinkPlugin
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -50,6 +52,20 @@ class PlaybackBody(BaseModel):
 class MemberBody(BaseModel):
     uid: str
     join: bool
+
+
+class PlayLinkBody(BaseModel):
+    url: str
+    mode: str = "play"  # play | queue | next
+
+
+class PlayFavoriteBody(BaseModel):
+    uri: str
+    mode: str = "play"  # play | queue
+
+
+class QueuePlayBody(BaseModel):
+    index: int = Field(..., ge=0)
 
 
 def discover_speakers(timeout: int = 3) -> dict[str, soco.SoCo]:
@@ -427,3 +443,182 @@ def api_ungroup_all() -> dict[str, Any]:
         except Exception as exc:
             errors.append(f"{sp.player_name}: {exc}")
     return {"ok": True, "errors": errors}
+
+
+def _extract_url(raw: str) -> str:
+    text = (raw or "").strip()
+    m = re.search(r"(https?://\S+|spotify:\S+|x-rincon-mp3radio://\S+)", text)
+    return m.group(1).strip() if m else text
+
+
+@app.get("/api/favorites")
+def api_favorites() -> dict[str, Any]:
+    speakers = get_speakers()
+    if not speakers:
+        return {"favorites": []}
+    sp = next(iter(speakers.values()))
+    try:
+        favs = sp.music_library.get_sonos_favorites(max_items=50)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    items = []
+    for f in favs:
+        resources = getattr(f, "resources", None) or []
+        if not resources or not getattr(resources[0], "uri", None):
+            continue
+        uri = resources[0].uri
+        art = _normalize_art(getattr(f, "album_art_uri", "") or "", sp.ip_address)
+        items.append(
+            {
+                "title": (getattr(f, "title", "") or "").strip() or "Untitled",
+                "description": (getattr(f, "description", "") or "").strip(),
+                "art": art,
+                "uri": uri,
+                "is_container": uri.startswith("x-rincon-cpcontainer:"),
+            }
+        )
+    return {"favorites": items}
+
+
+@app.post("/api/groups/{coordinator_uid}/play-favorite")
+def api_play_favorite(coordinator_uid: str, body: PlayFavoriteBody) -> dict[str, Any]:
+    sp = get_speaker(coordinator_uid)
+    coord = sp.group.coordinator if sp.group else sp
+    try:
+        favs = coord.music_library.get_sonos_favorites(max_items=100)
+        match = None
+        for f in favs:
+            resources = getattr(f, "resources", None) or []
+            if resources and resources[0].uri == body.uri:
+                match = f
+                break
+        if not match:
+            raise HTTPException(status_code=404, detail="Favorite not found on speaker")
+
+        uri = body.uri
+        meta = getattr(match, "resource_meta_data", "") or ""
+        title = (getattr(match, "title", "") or "").strip()
+
+        if body.mode == "queue":
+            pos = coord.add_to_queue(match)
+            return {"ok": True, "mode": "queue", "title": title, "position": pos}
+
+        if uri.startswith("x-rincon-cpcontainer:"):
+            coord.clear_queue()
+            coord.add_to_queue(match)
+            coord.play_from_queue(0)
+        else:
+            try:
+                coord.play_uri(uri=uri, meta=meta, title=title)
+            except Exception:
+                coord.clear_queue()
+                coord.add_to_queue(match)
+                coord.play_from_queue(0)
+        return {"ok": True, "mode": "play", "title": title}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/groups/{coordinator_uid}/queue")
+def api_group_queue(coordinator_uid: str) -> dict[str, Any]:
+    sp = get_speaker(coordinator_uid)
+    coord = sp.group.coordinator if sp.group else sp
+    try:
+        queue = coord.get_queue(max_items=50)
+        ti = coord.get_current_track_info()
+        cur_uri = (ti.get("uri") or "").strip()
+        pos_raw = ti.get("playlist_position")
+        current_index = -1
+        if pos_raw and str(pos_raw).isdigit():
+            idx = int(pos_raw) - 1
+            if 0 <= idx < len(queue) and not cur_uri.startswith(("x-rincon-mp3radio:", "x-sonosapi-stream:", "x-sonosapi-radio:")):
+                current_index = idx
+
+        items = []
+        for idx, item in enumerate(queue):
+            art = _normalize_art(getattr(item, "album_art_uri", "") or "", coord.ip_address)
+            items.append(
+                {
+                    "index": idx,
+                    "title": (getattr(item, "title", "") or "").strip() or "Untitled",
+                    "artist": (getattr(item, "creator", "") or "").strip(),
+                    "album": (getattr(item, "album", "") or "").strip(),
+                    "art": art,
+                }
+            )
+        return {
+            "items": items,
+            "total": int(getattr(queue, "total_matches", len(items))),
+            "current_index": current_index,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/groups/{coordinator_uid}/queue/play")
+def api_group_queue_play(coordinator_uid: str, body: QueuePlayBody) -> dict[str, Any]:
+    sp = get_speaker(coordinator_uid)
+    coord = sp.group.coordinator if sp.group else sp
+    try:
+        coord.play_from_queue(body.index)
+        return {"ok": True, "index": body.index}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/groups/{coordinator_uid}/queue/clear")
+def api_group_queue_clear(coordinator_uid: str) -> dict[str, Any]:
+    sp = get_speaker(coordinator_uid)
+    coord = sp.group.coordinator if sp.group else sp
+    try:
+        coord.clear_queue()
+        return {"ok": True}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/groups/{coordinator_uid}/play-link")
+def api_group_play_link(coordinator_uid: str, body: PlayLinkBody) -> dict[str, Any]:
+    sp = get_speaker(coordinator_uid)
+    coord = sp.group.coordinator if sp.group else sp
+    url = _extract_url(body.url)
+    if not url:
+        raise HTTPException(status_code=400, detail="Empty link")
+
+    mode = (body.mode or "play").lower()
+    if mode not in ("play", "queue", "next"):
+        raise HTTPException(status_code=400, detail=f"Unknown mode: {mode}")
+
+    try:
+        sl = ShareLinkPlugin(coord)
+        if sl.is_share_link(url):
+            if mode == "play":
+                coord.clear_queue()
+                pos = sl.add_share_link_to_queue(url)
+                coord.play_from_queue(max(0, int(pos) - 1))
+                return {"ok": True, "mode": "play", "position": int(pos)}
+            if mode == "next":
+                pos = sl.add_share_link_to_queue(url, as_next=True)
+                return {"ok": True, "mode": "next", "position": int(pos)}
+            pos = sl.add_share_link_to_queue(url)
+            return {"ok": True, "mode": "queue", "position": int(pos)}
+
+        if url.startswith(("http://", "https://")):
+            stream_uri = f"x-rincon-mp3radio://{url}"
+            coord.play_uri(stream_uri)
+            return {"ok": True, "mode": "play", "position": 0}
+        if url.startswith("x-"):
+            coord.play_uri(url)
+            return {"ok": True, "mode": "play", "position": 0}
+
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported link. Paste a Spotify track, album, playlist, episode, or stream URL.",
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
