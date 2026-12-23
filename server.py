@@ -579,8 +579,33 @@ def api_group_queue_clear(coordinator_uid: str) -> dict[str, Any]:
     sp = get_speaker(coordinator_uid)
     coord = sp.group.coordinator if sp.group else sp
     try:
+        queue_size = int(coord.queue_size)
+        if queue_size == 0:
+            return {"ok": True, "kept_current": False}
+
+        ti = coord.get_current_track_info()
+        cur_uri = (ti.get("uri") or "").strip()
+        pos_raw = ti.get("playlist_position")
+        is_queue_track = (
+            bool(pos_raw)
+            and str(pos_raw).isdigit()
+            and not cur_uri.startswith(
+                ("x-rincon-mp3radio:", "x-sonosapi-stream:", "x-sonosapi-radio:", "x-sonos-vli:")
+            )
+        )
+        cur_idx = int(pos_raw) - 1 if is_queue_track else -1
+
+        if 0 <= cur_idx < queue_size:
+            after_start = cur_idx + 1
+            after_count = queue_size - after_start
+            if after_count > 0:
+                coord.remove_range_from_queue(after_start, after_count)
+            if cur_idx > 0:
+                coord.remove_range_from_queue(0, cur_idx)
+            return {"ok": True, "kept_current": True}
+
         coord.clear_queue()
-        return {"ok": True}
+        return {"ok": True, "kept_current": False}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

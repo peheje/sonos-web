@@ -467,8 +467,8 @@ button {
 .media-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  max-height: 210px;
+  gap: 2px;
+  max-height: 240px;
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -477,15 +477,15 @@ button {
   font-size: 12px;
   color: var(--muted);
   text-align: center;
-  padding: 14px 8px;
+  padding: 12px 8px;
 }
 
 .media-item {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 5px 7px;
-  border-radius: 8px;
+  gap: 7px;
+  padding: 3.5px 6px;
+  border-radius: 7px;
   background: var(--bg);
   border: 1px solid transparent;
   text-align: left;
@@ -504,9 +504,9 @@ button {
 }
 
 .media-thumb {
-  width: 30px;
-  height: 30px;
-  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
   background: var(--surface-2);
   border: 1px solid var(--border);
   flex-shrink: 0;
@@ -515,7 +515,7 @@ button {
   align-items: center;
   justify-content: center;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 11px;
 }
 
 .media-thumb img {
@@ -528,10 +528,11 @@ button {
 .media-info {
   min-width: 0;
   flex: 1;
+  line-height: 1.25;
 }
 
 .media-title {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--text);
   white-space: nowrap;
@@ -544,7 +545,7 @@ button {
 }
 
 .media-sub {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -614,9 +615,9 @@ button {
 }
 
 .queue-remove {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;

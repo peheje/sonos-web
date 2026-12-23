@@ -272,7 +272,7 @@ function renderMediaDrawer(coord) {
       <button class="media-tab ${tab === "queue" ? "active" : ""}" data-action="media-tab" data-coord="${escapeHtml(coord)}" data-tab="queue">Queue${qCount !== null ? ` (${qCount})` : ""}</button>
       <button class="media-tab ${tab === "favorites" ? "active" : ""}" data-action="media-tab" data-coord="${escapeHtml(coord)}" data-tab="favorites">Favorites${favCount !== null ? ` (${favCount})` : ""}</button>
       <span class="media-tab-spacer"></span>
-      ${tab === "queue" && qData && qData.items.length ? `<button class="media-mini-btn" data-action="queue-clear" data-coord="${escapeHtml(coord)}" title="Clear queue">Clear</button>` : ""}
+      ${tab === "queue" && qData && qData.items.length ? `<button class="media-mini-btn" data-action="queue-clear" data-coord="${escapeHtml(coord)}" title="Clear all other tracks (keeps current)">Clear</button>` : ""}
       <button class="media-mini-btn" data-action="media-refresh" data-coord="${escapeHtml(coord)}" title="Refresh list">↻</button>
     </div>
     <div class="media-list">${listHtml}</div>
@@ -721,8 +721,8 @@ groupsEl.addEventListener("click", async (ev) => {
       }, 300);
     } else if (action === "queue-clear") {
       const coord = btn.dataset.coord;
-      await api(`/api/groups/${encodeURIComponent(coord)}/queue/clear`, { method: "POST" });
-      showToast("Cleared queue");
+      const res = await api(`/api/groups/${encodeURIComponent(coord)}/queue/clear`, { method: "POST" });
+      showToast(res.kept_current ? "Cleared rest of queue (kept current track)" : "Cleared queue");
       setTimeout(() => {
         fetchQueue(coord, true);
         poll();
