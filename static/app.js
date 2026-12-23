@@ -794,9 +794,20 @@ groupsEl.addEventListener("dragover", (ev) => {
     ev.preventDefault();
     ev.dataTransfer.dropEffect = "move";
     clearQueueDropMarkers();
+    const list = qItem.parentElement;
+    const rows = Array.from(list.querySelectorAll(".queue-item[data-coord]"));
     const rect = qItem.getBoundingClientRect();
     const after = ev.clientY > rect.top + rect.height / 2;
-    qItem.classList.add(after ? "drop-after" : "drop-before");
+    const insertAt = Number(qItem.dataset.index) + (after ? 1 : 0);
+    // No-op gap right before or right after the dragged track itself
+    if (insertAt === draggingQueue.fromIndex || insertAt === draggingQueue.fromIndex + 1) {
+      return;
+    }
+    if (insertAt < rows.length) {
+      rows[insertAt].classList.add("drop-before");
+    } else if (rows.length > 0) {
+      rows[rows.length - 1].classList.add("drop-after");
+    }
     return;
   }
   const card = ev.target.closest(".card[data-coord]");
