@@ -134,6 +134,19 @@ function scheduleEq(uid, patch) {
   );
 }
 
+function stepEqRow(row, delta) {
+  const input = row?.querySelector('input[type="range"]');
+  if (!input || !input.dataset.eqField) return;
+  const cur = Number(input.value);
+  if (!Number.isFinite(cur)) return;
+  const next = Math.max(-10, Math.min(10, cur + delta));
+  if (next === cur) return;
+  input.value = String(next);
+  const out = row.querySelector(".eq-val");
+  if (out) out.textContent = formatEqVal(next);
+  scheduleEq(input.dataset.eqUid, { [input.dataset.eqField]: next });
+}
+
 function renderEqDrawer(uid) {
   const eq = eqCache.get(uid);
   const animClass = animatingEqUids.has(uid) ? " eq-anim" : "";
@@ -143,14 +156,18 @@ function renderEqDrawer(uid) {
   return `<div class="eq-drawer${animClass}" data-eq-uid="${escapeHtml(uid)}">
     <div class="eq-row">
       <span>Bass</span>
+      <button class="step-btn" data-action="eq-step" data-delta="-1" aria-label="Decrease bass">${ICONS.minus}</button>
       <input type="range" min="-10" max="10" step="1" value="${eq.bass}"
         data-eq-uid="${escapeHtml(uid)}" data-eq-field="bass" />
+      <button class="step-btn" data-action="eq-step" data-delta="1" aria-label="Increase bass">${ICONS.plus}</button>
       <span class="eq-val">${formatEqVal(eq.bass)}</span>
     </div>
     <div class="eq-row">
       <span>Treble</span>
+      <button class="step-btn" data-action="eq-step" data-delta="-1" aria-label="Decrease treble">${ICONS.minus}</button>
       <input type="range" min="-10" max="10" step="1" value="${eq.treble}"
         data-eq-uid="${escapeHtml(uid)}" data-eq-field="treble" />
+      <button class="step-btn" data-action="eq-step" data-delta="1" aria-label="Increase treble">${ICONS.plus}</button>
       <span class="eq-val">${formatEqVal(eq.treble)}</span>
     </div>
     <div class="eq-footer">
@@ -501,6 +518,9 @@ groupsEl.addEventListener("click", async (ev) => {
   try {
     if (action === "vol-step") {
       stepRowVolume(btn.closest(".vol-row"), Number(btn.dataset.delta));
+      return;
+    } else if (action === "eq-step") {
+      stepEqRow(btn.closest(".eq-row"), Number(btn.dataset.delta));
       return;
     } else if (action === "playback") {
       await api(`/api/groups/${encodeURIComponent(btn.dataset.coord)}/playback`, {
