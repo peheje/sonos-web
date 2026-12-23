@@ -161,6 +161,17 @@ user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 #tabbrowser-tabpanels[splitview] address-footer {
   display: none !important;
 }
+
+/* Hide the URL bar until focused (press Ctrl+L to reveal it) */
+#nav-bar:not(:focus-within) {
+  min-height: 0 !important;
+  max-height: 0 !important;
+  overflow: hidden !important;
+  opacity: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+}
 ```
 
 `~/.local/bin/sonos-spotify` (`chmod +x`):
@@ -171,9 +182,9 @@ set -euo pipefail
 PROFILE_DIR="$HOME/.config/sonos-spotify-profile"
 
 if [[ -f "$PROFILE_DIR/sessionstore.jsonlz4" || -f "$PROFILE_DIR/sessionstore-backups/recovery.jsonlz4" ]]; then
-  exec firefox --no-remote -P sonos-spotify --class sonos-spotify
+  exec env MOZ_APP_REMOTINGNAME=SonosSpotify firefox -P sonos-spotify --name SonosSpotify --class SonosSpotify
 else
-  exec firefox --no-remote -P sonos-spotify --class sonos-spotify \
+  exec env MOZ_APP_REMOTINGNAME=SonosSpotify firefox -P sonos-spotify --name SonosSpotify --class SonosSpotify \
     "http://127.0.0.1:8787" \
     "https://open.spotify.com/collection/albums"
 fi
@@ -189,7 +200,8 @@ Icon=audio-speakers
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Music;
-StartupWMClass=sonos-spotify
+StartupNotify=true
+StartupWMClass=SonosSpotify
 ```
 
 ### 4.3 One-Time UI Setup After Launching `Sonos + Spotify`
