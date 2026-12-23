@@ -10,7 +10,6 @@ let eqTimers = new Map();
 let openEqUids = new Set();
 let animatingEqUids = new Set();
 let eqCache = new Map();
-let eqPrefetched = new Set();
 let inFlightVolumes = 0;
 let pollInFlight = false;
 let holdRenderUntil = 0;
@@ -124,21 +123,6 @@ function scheduleEq(uid, patch) {
       }
     }, 120)
   );
-}
-
-function prefetchEq(speakers) {
-  for (const sp of speakers || []) {
-    if (eqPrefetched.has(sp.uid)) continue;
-    eqPrefetched.add(sp.uid);
-    api(`/api/speakers/${encodeURIComponent(sp.uid)}/eq`)
-      .then((eq) => {
-        eqCache.set(sp.uid, eq);
-        if (openEqUids.has(sp.uid) && lastState) render(lastState, true);
-      })
-      .catch(() => {
-        eqPrefetched.delete(sp.uid);
-      });
-  }
 }
 
 function renderEqDrawer(uid) {
@@ -304,7 +288,6 @@ async function poll() {
     statusDot.classList.remove("err");
     statusDot.classList.add("ok");
     render(state);
-    prefetchEq(state.speakers);
   } catch (e) {
     statusDot.classList.remove("ok");
     statusDot.classList.add("err");
@@ -372,21 +355,46 @@ groupsEl.addEventListener("click", async (ev) => {
         openEqUids.delete(uid);
         animatingEqUids.delete(uid);
         if (lastState) render(lastState, true);
-      } else {
+      } else if (eqCache.has(uid)) {
         openEqUids.add(uid);
         animatingEqUids.add(uid);
         if (lastState) render(lastState, true);
         setTimeout(() => animatingEqUids.delete(uid), 220);
         const prev = eqCache.get(uid);
-        const eq = await api(`/api/speakers/${encodeURIComponent(uid)}/eq`);
-        eqCache.set(uid, eq);
-        if (
-          !prev ||
-          prev.bass !== eq.bass ||
-          prev.treble !== eq.treble ||
-          prev.loudness !== eq.loudness
-        ) {
-          if (openEqUids.has(uid) && lastState) render(lastState, true);
+        api(`/api/speakers/${encodeURIComponent(uid)}/eq`)
+          .then((eq) => {
+            eqCache.set(uid, eq);
+            if (
+              openEqUids.has(uid) &&
+              lastState &&
+              (prev.bass !== eq.bass || prev.treble !== eq.treble || prev.loudness !== eq.loudness)
+            ) {
+              render(lastState, true);
+            }
+          })
+          .catch(() => {});
+      } else {
+        // Fetch first with a delayed loading state so fast LAN reads open in one smooth shot
+        let slowTimer = setTimeout(() => {
+          if (!eqCache.has(uid)) {
+            openEqUids.add(uid);
+            animatingEqUids.add(uid);
+            if (lastState) render(lastState, true);
+          }
+        }, 180);
+        try {
+          const eq = await api(`/api/speakers/${encodeURIComponent(uid)}/eq`);
+          clearTimeout(slowTimer);
+          eqCache.set(uid, eq);
+          openEqUids.add(uid);
+          animatingEqUids.add(uid);
+          if (lastState) render(lastState, true);
+          setTimeout(() => animatingEqUids.delete(uid), 220);
+        } catch (e) {
+          clearTimeout(slowTimer);
+          openEqUids.delete(uid);
+          if (lastState) render(lastState, true);
+          showToast(`EQ error: ${e.message}`);
         }
       }
     } else if (action === "eq-loudness") {
