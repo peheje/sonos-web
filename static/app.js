@@ -246,7 +246,7 @@ function renderMediaDrawer(coord) {
   }
 
   const animClass = animatingMediaCoords.has(coord) ? " media-anim" : "";
-  return `<div class="media-drawer${animClass}" data-media-coord="${escapeHtml(coord)}">
+  return `<div class="bento-box media-drawer${animClass}" data-media-coord="${escapeHtml(coord)}">
     <div class="link-bar">
       <input type="url" class="link-input"
         data-coord="${escapeHtml(coord)}"
@@ -348,25 +348,28 @@ function render(state, force = false) {
 
       const pillsHtml =
         allSpeakers.length > 1
-          ? `<div class="room-pills">
-              ${allSpeakers
-                .map((sp) => {
-                  const inGroup = memberUids.has(sp.uid);
-                  const isSole = inGroup && g.members.length === 1;
-                  return `<button class="pill ${inGroup ? "active" : ""}"
-                    data-action="toggle-member"
-                    data-coord="${escapeHtml(g.coordinator_uid)}"
-                    data-uid="${escapeHtml(sp.uid)}"
-                    data-join="${inGroup ? "0" : "1"}"
-                    ${isSole ? "disabled" : ""}
-                    title="${inGroup ? "Remove from group" : "Add to group"}">${escapeHtml(sp.name)}</button>`;
-                })
-                .join("")}
-              ${
-                g.members.length < allSpeakers.length
-                  ? `<button class="pill party" data-action="party" data-coord="${escapeHtml(g.coordinator_uid)}" title="Group all speakers here">Everywhere</button>`
-                  : ""
-              }
+          ? `<div class="bento-box rooms-box">
+              <div class="box-label"><span>Rooms</span></div>
+              <div class="room-pills">
+                ${allSpeakers
+                  .map((sp) => {
+                    const inGroup = memberUids.has(sp.uid);
+                    const isSole = inGroup && g.members.length === 1;
+                    return `<button class="pill ${inGroup ? "active" : ""}"
+                      data-action="toggle-member"
+                      data-coord="${escapeHtml(g.coordinator_uid)}"
+                      data-uid="${escapeHtml(sp.uid)}"
+                      data-join="${inGroup ? "0" : "1"}"
+                      ${isSole ? "disabled" : ""}
+                      title="${inGroup ? "Remove from group" : "Add to group"}">${escapeHtml(sp.name)}</button>`;
+                  })
+                  .join("")}
+                ${
+                  g.members.length < allSpeakers.length
+                    ? `<button class="pill party" data-action="party" data-coord="${escapeHtml(g.coordinator_uid)}" title="Group all speakers here">Everywhere</button>`
+                    : ""
+                }
+              </div>
             </div>`
           : "";
 
@@ -419,30 +422,40 @@ function render(state, force = false) {
         .join("");
 
       const mediaOpen = openMediaCoords.has(g.coordinator_uid);
+      const stateLabel = isPlaying
+        ? "● Playing"
+        : g.state === "TRANSITIONING"
+          ? "Loading"
+          : g.state === "PAUSED_PLAYBACK"
+            ? "Paused"
+            : "Idle";
       return `<section class="card ${isPlaying ? "playing" : ""}" data-coord="${escapeHtml(g.coordinator_uid)}" data-zone-name="${escapeHtml(zoneTitle)}">
-        <div class="now-playing">
+        <div class="bento-box now-playing">
           <div class="art">${artHtml}</div>
           <div class="track-meta">
             <div class="zone-label">
               <span>${escapeHtml(zoneTitle)}</span>
-              ${isPlaying ? `<span class="state-badge">● Playing</span>` : ""}
+              <span class="state-badge">${stateLabel}</span>
             </div>
             <div class="track-title" title="${escapeHtml(trackTitle)}">${escapeHtml(trackTitle)}</div>
             ${trackSub ? `<div class="track-sub" title="${escapeHtml(trackSub)}">${escapeHtml(trackSub)}</div>` : ""}
           </div>
-          <div class="controls">
-            <button class="icon-btn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="previous" title="Previous">${ICONS.prev}</button>
-            <button class="icon-btn play-btn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="toggle" title="${isPlaying ? "Pause" : "Play"}">${isPlaying ? ICONS.pause : ICONS.play}</button>
-            <button class="icon-btn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="next" title="Next">${ICONS.next}</button>
-            <button class="icon-btn media-toggle ${mediaOpen ? "active" : ""}" data-action="toggle-media" data-coord="${escapeHtml(g.coordinator_uid)}" title="Play link, Queue & Favorites">${ICONS.queue}</button>
-          </div>
         </div>
+        <div class="bento-box transport-dock">
+          <div class="transport-main">
+            <button class="tbtn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="previous" title="Previous">${ICONS.prev}</button>
+            <button class="tbtn play-btn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="toggle" title="${isPlaying ? "Pause" : "Play"}">${isPlaying ? ICONS.pause : ICONS.play}</button>
+            <button class="tbtn" data-action="playback" data-coord="${escapeHtml(g.coordinator_uid)}" data-cmd="next" title="Next">${ICONS.next}</button>
+          </div>
+          <button class="qbtn ${mediaOpen ? "active" : ""}" data-action="toggle-media" data-coord="${escapeHtml(g.coordinator_uid)}" title="Play link, Queue & Favorites">${ICONS.queue}<span>Queue / Link</span></button>
+        </div>
+        ${mediaOpen ? renderMediaDrawer(g.coordinator_uid) : ""}
         ${pillsHtml}
-        <div class="sliders">
+        <div class="bento-box sliders">
+          <div class="box-label"><span>Volume</span></div>
           ${groupSliderHtml}
           ${memberSlidersHtml}
         </div>
-        ${mediaOpen ? renderMediaDrawer(g.coordinator_uid) : ""}
       </section>`;
     })
     .join("");
