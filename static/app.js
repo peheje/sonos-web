@@ -18,6 +18,7 @@ let queueCache = new Map(); // coord -> { items, total, current_index }
 let favoritesCache = null; // null | Array
 let linkDrafts = new Map(); // coord -> string
 let lastRenderedHtml = "";
+let draggingQueue = null; // { coord, fromIndex }
 let inFlightVolumes = 0;
 let pollInFlight = false;
 let holdRenderUntil = 0;
@@ -34,6 +35,8 @@ const ICONS = {
   minus: `<svg viewBox="0 0 24 24"><path d="M5 11h14v2H5z"/></svg>`,
   plus: `<svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>`,
   queue: `<svg viewBox="0 0 24 24"><path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/></svg>`,
+  grip: `<svg viewBox="0 0 24 24"><path d="M9 5h2v2H9V5zm4 0h2v2h-2V5zM9 11h2v2H9v-2zm4 0h2v2h-2v-2zM9 17h2v2H9v-2zm4 0h2v2h-2v-2z"/></svg>`,
+  close: `<svg viewBox="0 0 24 24"><path d="M18.3 5.71 12 12l6.3 6.29-1.41 1.42L10.59 13.4 4.29 19.71 2.88 18.3 9.17 12 2.88 5.71 4.29 4.29l6.3 6.3 6.29-6.3z"/></svg>`,
 };
 
 function showToast(msg) {
@@ -199,17 +202,25 @@ function renderMediaDrawer(coord) {
             ? `<img src="${escapeHtml(item.art)}" alt="" onerror="this.remove()" />`
             : "♪";
           const sub = [item.artist, item.album].filter(Boolean).join(" — ");
-          return `<button class="media-item ${isCur ? "current" : ""}"
+          return `<div class="media-item queue-item ${isCur ? "current" : ""}"
+            role="button" tabindex="0" draggable="true"
             data-action="queue-play"
             data-coord="${escapeHtml(coord)}"
             data-index="${item.index}"
-            title="Play track ${item.index + 1}">
+            title="Click to play · Drag to reorder">
+            <span class="drag-handle" aria-hidden="true">${ICONS.grip}</span>
             <div class="media-thumb">${thumb}</div>
             <div class="media-info">
               <div class="media-title">${isCur ? "● " : ""}${escapeHtml(item.title)}</div>
               ${sub ? `<div class="media-sub">${escapeHtml(sub)}</div>` : ""}
             </div>
-          </button>`;
+            <button class="queue-remove"
+              data-action="queue-remove"
+              data-coord="${escapeHtml(coord)}"
+              data-index="${item.index}"
+              title="Remove from queue"
+              aria-label="Remove ${escapeHtml(item.title)}">${ICONS.close}</button>
+          </div>`;
         })
         .join("");
     }
@@ -254,6 +265,7 @@ function renderMediaDrawer(coord) {
         placeholder="Paste Spotify link (or drag onto card)…"
         autocomplete="off" spellcheck="false" />
       <button class="link-btn primary" data-action="link-play" data-coord="${escapeHtml(coord)}" title="Clear queue & play now">Play</button>
+      <button class="link-btn" data-action="link-next" data-coord="${escapeHtml(coord)}" title="Play next in queue">Next</button>
       <button class="link-btn" data-action="link-queue" data-coord="${escapeHtml(coord)}" title="Add to end of queue">+Q</button>
     </div>
     <div class="media-tabs">
@@ -296,7 +308,13 @@ async function sendLink(coord, rawUrl, mode = "play") {
     return;
   }
   const zone = lastState?.groups?.find((g) => g.coordinator_uid === coord)?.coordinator_name || "Sonos";
-  showToast(mode === "queue" ? `Adding to ${zone} queue…` : `Playing on ${zone}…`);
+  const pendingMsg =
+    mode === "queue"
+      ? `Adding to ${zone} queue…`
+      : mode === "next"
+        ? `Queueing next on ${zone}…`
+        : `Playing on ${zone}…`;
+  showToast(pendingMsg);
   try {
     await api(`/api/groups/${encodeURIComponent(coord)}/play-link`, {
       method: "POST",
@@ -305,7 +323,13 @@ async function sendLink(coord, rawUrl, mode = "play") {
     linkDrafts.delete(coord);
     const liveInput = groupsEl.querySelector(`.link-input[data-coord="${CSS.escape(coord)}"]`);
     if (liveInput) liveInput.value = "";
-    showToast(mode === "queue" ? `Added to ${zone} queue` : `Playing on ${zone}`);
+    const doneMsg =
+      mode === "queue"
+        ? `Added to ${zone} queue`
+        : mode === "next"
+          ? `Playing next on ${zone}`
+          : `Playing on ${zone}`;
+    showToast(doneMsg);
     if (openMediaCoords.has(coord)) {
       setTimeout(() => fetchQueue(coord, true), 450);
     }
@@ -657,11 +681,33 @@ groupsEl.addEventListener("click", async (ev) => {
       const tab = mediaTabByCoord.get(coord) || "queue";
       if (tab === "queue") await fetchQueue(coord, true);
       else await fetchFavorites(true);
-    } else if (action === "link-play" || action === "link-queue") {
+    } else if (action === "link-play" || action === "link-next" || action === "link-queue") {
       const coord = btn.dataset.coord;
       const input = groupsEl.querySelector(`.link-input[data-coord="${CSS.escape(coord)}"]`);
       const url = input ? input.value : linkDrafts.get(coord) || "";
-      await sendLink(coord, url, action === "link-queue" ? "queue" : "play");
+      const mode = action === "link-queue" ? "queue" : action === "link-next" ? "next" : "play";
+      await sendLink(coord, url, mode);
+    } else if (action === "queue-remove") {
+      ev.stopPropagation();
+      const coord = btn.dataset.coord;
+      const index = Number(btn.dataset.index);
+      // Optimistic removal
+      const cached = queueCache.get(coord);
+      if (cached && Array.isArray(cached.items)) {
+        cached.items = cached.items
+          .filter((it) => it.index !== index)
+          .map((it, i) => ({ ...it, index: i }));
+        cached.total = Math.max(0, (cached.total || 1) - 1);
+        if (cached.current_index === index) cached.current_index = -1;
+        else if (cached.current_index > index) cached.current_index -= 1;
+        mediaDrawerDirty.add(coord);
+        if (lastState) render(lastState, true);
+      }
+      await api(`/api/groups/${encodeURIComponent(coord)}/queue/remove`, {
+        method: "POST",
+        body: JSON.stringify({ index }),
+      });
+      setTimeout(() => fetchQueue(coord, true), 250);
     } else if (action === "queue-play") {
       const coord = btn.dataset.coord;
       const index = Number(btn.dataset.index);
@@ -716,8 +762,43 @@ groupsEl.addEventListener("keydown", (ev) => {
   }
 });
 
-// Drag & drop links from Spotify Split View onto any room card
+// Drag & drop: (1) reorder queue items, (2) drop external Spotify links onto any room card
+function clearQueueDropMarkers() {
+  groupsEl.querySelectorAll(".queue-item.drop-before, .queue-item.drop-after").forEach((el) => {
+    el.classList.remove("drop-before", "drop-after");
+  });
+}
+
+groupsEl.addEventListener("dragstart", (ev) => {
+  const qItem = ev.target.closest(".queue-item[data-coord]");
+  if (!qItem) return;
+  draggingQueue = {
+    coord: qItem.dataset.coord,
+    fromIndex: Number(qItem.dataset.index),
+  };
+  qItem.classList.add("dragging");
+  ev.dataTransfer.effectAllowed = "move";
+  ev.dataTransfer.setData("text/x-sonos-queue", String(draggingQueue.fromIndex));
+});
+
+groupsEl.addEventListener("dragend", () => {
+  draggingQueue = null;
+  groupsEl.querySelectorAll(".queue-item.dragging").forEach((el) => el.classList.remove("dragging"));
+  clearQueueDropMarkers();
+});
+
 groupsEl.addEventListener("dragover", (ev) => {
+  if (draggingQueue) {
+    const qItem = ev.target.closest(".queue-item[data-coord]");
+    if (!qItem || qItem.dataset.coord !== draggingQueue.coord) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = "move";
+    clearQueueDropMarkers();
+    const rect = qItem.getBoundingClientRect();
+    const after = ev.clientY > rect.top + rect.height / 2;
+    qItem.classList.add(after ? "drop-after" : "drop-before");
+    return;
+  }
   const card = ev.target.closest(".card[data-coord]");
   if (!card) return;
   ev.preventDefault();
@@ -726,6 +807,7 @@ groupsEl.addEventListener("dragover", (ev) => {
 });
 
 groupsEl.addEventListener("dragleave", (ev) => {
+  if (draggingQueue) return;
   const card = ev.target.closest(".card[data-coord]");
   if (!card) return;
   if (!card.contains(ev.relatedTarget)) {
@@ -733,7 +815,48 @@ groupsEl.addEventListener("dragleave", (ev) => {
   }
 });
 
-groupsEl.addEventListener("drop", (ev) => {
+groupsEl.addEventListener("drop", async (ev) => {
+  if (draggingQueue) {
+    const { coord, fromIndex } = draggingQueue;
+    const qItem = ev.target.closest(".queue-item[data-coord]");
+    clearQueueDropMarkers();
+    draggingQueue = null;
+    if (!qItem || qItem.dataset.coord !== coord) return;
+    ev.preventDefault();
+    const rect = qItem.getBoundingClientRect();
+    const after = ev.clientY > rect.top + rect.height / 2;
+    let targetIndex = Number(qItem.dataset.index) + (after ? 1 : 0);
+    if (fromIndex < targetIndex) targetIndex -= 1;
+    if (targetIndex === fromIndex || targetIndex < 0) return;
+
+    // Optimistic reorder
+    const cached = queueCache.get(coord);
+    if (cached && Array.isArray(cached.items)) {
+      const [moved] = cached.items.splice(fromIndex, 1);
+      if (moved) {
+        cached.items.splice(targetIndex, 0, moved);
+        cached.items = cached.items.map((it, i) => ({ ...it, index: i }));
+        if (cached.current_index === fromIndex) cached.current_index = targetIndex;
+        else if (fromIndex < cached.current_index && targetIndex >= cached.current_index) cached.current_index -= 1;
+        else if (fromIndex > cached.current_index && targetIndex <= cached.current_index) cached.current_index += 1;
+        mediaDrawerDirty.add(coord);
+        if (lastState) render(lastState, true);
+      }
+    }
+
+    try {
+      await api(`/api/groups/${encodeURIComponent(coord)}/queue/move`, {
+        method: "POST",
+        body: JSON.stringify({ from_index: fromIndex, to_index: targetIndex }),
+      });
+      setTimeout(() => fetchQueue(coord, true), 250);
+    } catch (e) {
+      showToast(`Reorder error: ${e.message}`);
+      fetchQueue(coord, true);
+    }
+    return;
+  }
+
   const card = ev.target.closest(".card[data-coord]");
   if (!card) return;
   ev.preventDefault();

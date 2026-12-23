@@ -68,6 +68,11 @@ class QueuePlayBody(BaseModel):
     index: int = Field(..., ge=0)
 
 
+class QueueMoveBody(BaseModel):
+    from_index: int = Field(..., ge=0)
+    to_index: int = Field(..., ge=0)
+
+
 def discover_speakers(timeout: int = 3) -> dict[str, soco.SoCo]:
     found = soco.discover(timeout=timeout) or set()
     visible: dict[str, soco.SoCo] = {}
@@ -580,6 +585,30 @@ def api_group_queue_clear(coordinator_uid: str) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@app.post("/api/groups/{coordinator_uid}/queue/remove")
+def api_group_queue_remove(coordinator_uid: str, body: QueuePlayBody) -> dict[str, Any]:
+    sp = get_speaker(coordinator_uid)
+    coord = sp.group.coordinator if sp.group else sp
+    try:
+        coord.remove_from_queue(body.index)
+        return {"ok": True, "index": body.index}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/groups/{coordinator_uid}/queue/move")
+def api_group_queue_move(coordinator_uid: str, body: QueueMoveBody) -> dict[str, Any]:
+    sp = get_speaker(coordinator_uid)
+    coord = sp.group.coordinator if sp.group else sp
+    if body.from_index == body.to_index:
+        return {"ok": True}
+    try:
+        coord.move_in_queue(body.from_index, body.to_index)
+        return {"ok": True, "from_index": body.from_index, "to_index": body.to_index}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @app.post("/api/groups/{coordinator_uid}/play-link")
 def api_group_play_link(coordinator_uid: str, body: PlayLinkBody) -> dict[str, Any]:
     sp = get_speaker(coordinator_uid)
@@ -601,7 +630,10 @@ def api_group_play_link(coordinator_uid: str, body: PlayLinkBody) -> dict[str, A
                 coord.play_from_queue(max(0, int(pos) - 1))
                 return {"ok": True, "mode": "play", "position": int(pos)}
             if mode == "next":
-                pos = sl.add_share_link_to_queue(url, as_next=True)
+                ti = coord.get_current_track_info()
+                pos_raw = ti.get("playlist_position")
+                insert_pos = int(pos_raw) + 1 if (pos_raw and str(pos_raw).isdigit() and int(pos_raw) > 0) else 1
+                pos = sl.add_share_link_to_queue(url, position=insert_pos, as_next=True)
                 return {"ok": True, "mode": "next", "position": int(pos)}
             pos = sl.add_share_link_to_queue(url)
             return {"ok": True, "mode": "queue", "position": int(pos)}
